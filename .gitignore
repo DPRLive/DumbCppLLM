@@ -424,3 +424,15 @@ FodyWeavers.xsd
 
 # Official VS Code C# Dev Kit Extension exclusion
 #*.lscache
+
+# LLM 데이터 / 학습 가중치 제외
+data/*
+!data/samples/
+weights/
+*.bin
+*.pt
+*.safetensors
+
+# 학습 로그 폴더 추적 예외 (상위 [Ll]ogs/ 규칙 예외 처리)
+!docs/logs/
+
