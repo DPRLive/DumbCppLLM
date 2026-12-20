@@ -18,11 +18,17 @@
     <ClCompile Include="src\DL.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
+    <ClCompile Include="src\tensor\DLTensor.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
     <ClCompile Include="src\tokenizer\DLSimpleTokenizer.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="src\tensor\DLTensor.h">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
     <ClInclude Include="src\tokenizer\DLSimpleTokenizer.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
