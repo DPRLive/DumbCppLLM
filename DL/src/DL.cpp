@@ -13,6 +13,7 @@
 #include <Windows.h>
 #endif
 
+#include "nn/DLEmbedding.h"
 #include "tensor/DLTensor.h"
 #include "tokenizer/DLSimpleTokenizer.h"
 
@@ -460,6 +461,195 @@ namespace
             Check("벤치마크 결과 일치 (허용 오차 1e-3)", TensorAlmostEqual(ResultNaive, ResultFast, 1e-3f));
         });
     }
+
+    void RunEmbeddingTests()
+    {
+        std::cout << "\n=== [1-3] DLEmbedding 테스트 시작 ===\n\n";
+
+        // ------------------------------------------------------------------
+        // 1. 생성자, 메타데이터, 0 크기 방어
+        // ------------------------------------------------------------------
+        std::cout << "[Embedding Test 1] 생성자, 메타데이터, 0 크기 방어\n";
+        RunSafely("Embedding Test 1", []()
+        {
+            const DLEmbedding Emb(10, 4, 42);
+            const DLTensor& W = Emb.GetWeight();
+            Check(
+                "가중치 테이블 Shape == (10, 4) & 메타데이터 일치",
+                Emb.GetVocabSize() == 10 && Emb.GetEmbedDim() == 4
+                    && W.GetRows() == 10 && W.GetCols() == 4 && W.GetSize() == 40
+            );
+
+            bool bThrewZeroVocab = false;
+            try
+            {
+                DLEmbedding BadVocab(0, 4);
+            }
+            catch (const std::invalid_argument&)
+            {
+                bThrewZeroVocab = true;
+            }
+            Check("VocabSize == 0 시 invalid_argument 예외", bThrewZeroVocab);
+
+            bool bThrewZeroDim = false;
+            try
+            {
+                DLEmbedding BadDim(10, 0);
+            }
+            catch (const std::invalid_argument&)
+            {
+                bThrewZeroDim = true;
+            }
+            Check("EmbedDim == 0 시 invalid_argument 예외", bThrewZeroDim);
+        });
+
+        // ------------------------------------------------------------------
+        // 2. 시드 고정 재현성 & 초기 가중치 범위 검증
+        // ------------------------------------------------------------------
+        std::cout << "\n[Embedding Test 2] 시드 고정 재현성 & 초기 가중치 범위\n";
+        RunSafely("Embedding Test 2", []()
+        {
+            const DLEmbedding EmbA(16, 8, 42);
+            const DLEmbedding EmbB(16, 8, 42);
+            const DLEmbedding EmbC(16, 8, 99);
+
+            Check("같은 시드(42) -> 가중치 테이블 완전 일치", TensorAlmostEqual(EmbA.GetWeight(), EmbB.GetWeight(), 1e-6f));
+            Check("다른 시드(42 vs 99) -> 가중치 테이블 다름", !TensorAlmostEqual(EmbA.GetWeight(), EmbC.GetWeight(), 1e-6f));
+
+            const std::vector<float>& Data = EmbA.GetWeight().GetData();
+            bool bAllInRange = true;
+            bool bHasNonZero = false;
+            for (float Value : Data)
+            {
+                if (Value < -0.1f || Value > 0.1f)
+                {
+                    bAllInRange = false;
+                }
+                if (std::fabs(Value) > 1e-6f)
+                {
+                    bHasNonZero = true;
+                }
+            }
+            Check("초기 가중치가 전부 [-0.1, 0.1] 범위 내 & 전부 0이 아님", bAllInRange && bHasNonZero);
+        });
+
+        // ------------------------------------------------------------------
+        // 3. SetWeight 주입 & Shape 불일치 방어
+        // ------------------------------------------------------------------
+        std::cout << "\n[Embedding Test 3] SetWeight 주입 & Shape 불일치 방어\n";
+        RunSafely("Embedding Test 3", []()
+        {
+            DLEmbedding Emb(3, 2, 42);
+            const DLTensor CustomW(3, 2, {
+                0.1f, 0.2f,
+                0.3f, 0.4f,
+                0.5f, 0.6f
+            });
+            Emb.SetWeight(CustomW);
+            Check("SetWeight 정상 반영 확인", TensorAlmostEqual(Emb.GetWeight(), CustomW));
+
+            bool bThrewBadShape = false;
+            try
+            {
+                const DLTensor WrongW(2, 3, 1.0f);
+                Emb.SetWeight(WrongW);
+            }
+            catch (const std::invalid_argument&)
+            {
+                bThrewBadShape = true;
+            }
+            Check("SetWeight Shape 불일치 시 invalid_argument 예외", bThrewBadShape);
+        });
+
+        // ------------------------------------------------------------------
+        // 4. Forward 손계산 검증 (중복 토큰 포함) & 예외 방어
+        // ------------------------------------------------------------------
+        std::cout << "\n[Embedding Test 4] Forward 손계산 검증 & 예외 방어\n";
+        RunSafely("Embedding Test 4", []()
+        {
+            DLEmbedding Emb(5, 3, 42);
+            Emb.SetWeight(DLTensor(5, 3, {
+                 0.0f,  0.0f,  0.0f, // Row 0 (<unk>)
+                 0.1f, -0.2f,  0.5f, // Row 1 ("i")
+                 0.9f,  0.4f, -0.1f, // Row 2 ("like")
+                -0.3f,  0.8f,  0.7f, // Row 3 ("cpp")
+                 0.6f,  0.2f, -0.4f  // Row 4 ("game")
+            }));
+
+            const DLTensor Out = Emb.Forward({ 1, 2, 3, 1 });
+            const DLTensor Expected(4, 3, {
+                 0.1f, -0.2f,  0.5f,
+                 0.9f,  0.4f, -0.1f,
+                -0.3f,  0.8f,  0.7f,
+                 0.1f, -0.2f,  0.5f
+            });
+
+            Check("Forward({1, 2, 3, 1}) Shape(4, 3) & 손계산 값 일치", TensorAlmostEqual(Out, Expected));
+            Check(
+                "중복 토큰(ID=1) -> 0번 행과 3번 행 완전 동일",
+                AlmostEqual(Out.At(0, 0), Out.At(3, 0))
+                    && AlmostEqual(Out.At(0, 1), Out.At(3, 1))
+                    && AlmostEqual(Out.At(0, 2), Out.At(3, 2))
+            );
+
+            bool bThrewEmpty = false;
+            try
+            {
+                (void)Emb.Forward({});
+            }
+            catch (const std::invalid_argument&)
+            {
+                bThrewEmpty = true;
+            }
+            Check("Forward 빈 입력({}) 시 invalid_argument 예외", bThrewEmpty);
+
+            bool bThrewNegative = false;
+            try
+            {
+                (void)Emb.Forward({ 1, -1, 2 });
+            }
+            catch (const std::out_of_range&)
+            {
+                bThrewNegative = true;
+            }
+            Check("Forward 음수 Token ID(-1) 시 out_of_range 예외", bThrewNegative);
+
+            bool bThrewUpperBound = false;
+            try
+            {
+                (void)Emb.Forward({ 0, 5 });
+            }
+            catch (const std::out_of_range&)
+            {
+                bThrewUpperBound = true;
+            }
+            Check("Forward VocabSize 이상 Token ID(5) 시 out_of_range 예외", bThrewUpperBound);
+        });
+
+        // ------------------------------------------------------------------
+        // 5. 1-1 토크나이저 + 1-2 텐서 + 1-3 임베딩 E2E 파이프라인 연동
+        // ------------------------------------------------------------------
+        std::cout << "\n[Embedding Test 5] 토크나이저 -> 임베딩 파이프라인 연동\n";
+        RunSafely("Embedding Test 5", []()
+        {
+            DLSimpleTokenizer Tokenizer;
+            Tokenizer.BuildVocab("i like game and i like cpp");
+
+            const std::vector<int> Ids = Tokenizer.Encode("i like cpp");
+            const DLEmbedding Emb(static_cast<size_t>(Tokenizer.GetVocabSize()), 4, 42);
+            const DLTensor Embedded = Emb.Forward(Ids);
+
+            Check(
+                "\"i like cpp\" -> Encode -> Embedding Forward Shape == (3, 4)",
+                Embedded.GetRows() == 3 && Embedded.GetCols() == 4
+            );
+            Check(
+                "임베딩 0번 행 == Weight의 Ids[0]번 행",
+                AlmostEqual(Embedded.At(0, 0), Emb.GetWeight().At(static_cast<size_t>(Ids[0]), 0))
+                    && AlmostEqual(Embedded.At(0, 3), Emb.GetWeight().At(static_cast<size_t>(Ids[0]), 3))
+            );
+        });
+    }
 }
 
 int main()
@@ -471,6 +661,7 @@ int main()
 
     RunTokenizerTests();
     RunTensorTests();
+    RunEmbeddingTests();
 
     std::cout << "\n=== 전체 결과: PASS " << PassCount << " / FAIL " << FailCount << " ===\n";
     return FailCount == 0 ? 0 : 1;
