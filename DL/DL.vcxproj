@@ -143,11 +143,13 @@
   <ItemGroup>
     <ClCompile Include="src\DL.cpp" />
     <ClCompile Include="src\nn\DLEmbedding.cpp" />
+    <ClCompile Include="src\nn\DLLinear.cpp" />
     <ClCompile Include="src\tensor\DLTensor.cpp" />
     <ClCompile Include="src\tokenizer\DLSimpleTokenizer.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\nn\DLEmbedding.h" />
+    <ClInclude Include="src\nn\DLLinear.h" />
     <ClInclude Include="src\tensor\DLTensor.h" />
     <ClInclude Include="src\tokenizer\DLSimpleTokenizer.h" />
   </ItemGroup>

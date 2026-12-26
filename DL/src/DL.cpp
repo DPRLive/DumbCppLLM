@@ -14,6 +14,7 @@
 #endif
 
 #include "nn/DLEmbedding.h"
+#include "nn/DLLinear.h"
 #include "tensor/DLTensor.h"
 #include "tokenizer/DLSimpleTokenizer.h"
 
@@ -650,6 +651,259 @@ namespace
             );
         });
     }
+
+    void RunLinearTests()
+    {
+        std::cout << "\n=== [1-3-2] DLLinear 테스트 시작 ===\n\n";
+
+        // ------------------------------------------------------------------
+        // 1. 생성자, 메타데이터, Bias 0 초기화, 0 크기 방어
+        // ------------------------------------------------------------------
+        std::cout << "[Linear Test 1] 생성자, 메타데이터, Bias 0 초기화, 0 크기 방어\n";
+        RunSafely("Linear Test 1", []()
+        {
+            const DLLinear Linear(8, 16, 42);
+            const DLTensor& W = Linear.GetWeight();
+            const DLTensor& B = Linear.GetBias();
+
+            Check(
+                "Weight Shape == (8, 16), Bias Shape == (1, 16) & 메타데이터 일치",
+                Linear.GetInFeatures() == 8 && Linear.GetOutFeatures() == 16
+                    && W.GetRows() == 8 && W.GetCols() == 16
+                    && B.GetRows() == 1 && B.GetCols() == 16
+            );
+
+            bool bAllBiasZero = true;
+            for (float Value : B.GetData())
+            {
+                if (!AlmostEqual(Value, 0.0f, 1e-6f))
+                {
+                    bAllBiasZero = false;
+                }
+            }
+            Check("Bias 초기값은 전부 0.0f", bAllBiasZero);
+
+            bool bThrewZeroIn = false;
+            try
+            {
+                DLLinear BadIn(0, 16);
+            }
+            catch (const std::invalid_argument&)
+            {
+                bThrewZeroIn = true;
+            }
+            Check("InFeatures == 0 시 invalid_argument 예외", bThrewZeroIn);
+
+            bool bThrewZeroOut = false;
+            try
+            {
+                DLLinear BadOut(8, 0);
+            }
+            catch (const std::invalid_argument&)
+            {
+                bThrewZeroOut = true;
+            }
+            Check("OutFeatures == 0 시 invalid_argument 예외", bThrewZeroOut);
+        });
+
+        // ------------------------------------------------------------------
+        // 2. 시드 고정 재현성 & Xavier Uniform 스케일 검증
+        // ------------------------------------------------------------------
+        std::cout << "\n[Linear Test 2] 시드 고정 재현성 & Xavier Uniform 스케일\n";
+        RunSafely("Linear Test 2", []()
+        {
+            const DLLinear LinA(16, 32, 42);
+            const DLLinear LinB(16, 32, 42);
+            const DLLinear LinC(16, 32, 99);
+
+            Check("같은 시드(42) -> Weight 완전 일치", TensorAlmostEqual(LinA.GetWeight(), LinB.GetWeight(), 1e-6f));
+            Check("다른 시드(42 vs 99) -> Weight 다름", !TensorAlmostEqual(LinA.GetWeight(), LinC.GetWeight(), 1e-6f));
+
+            const float ExpectedLimit = std::sqrt(6.0f / static_cast<float>(16 + 32));
+            bool bAllInXavierRange = true;
+            bool bHasNonZero = false;
+            for (float Value : LinA.GetWeight().GetData())
+            {
+                if (Value < -ExpectedLimit - 1e-5f || Value > ExpectedLimit + 1e-5f)
+                {
+                    bAllInXavierRange = false;
+                }
+                if (std::fabs(Value) > 1e-6f)
+                {
+                    bHasNonZero = true;
+                }
+            }
+            Check("Xavier Uniform [-limit, +limit] 범위 내 & 전부 0이 아님", bAllInXavierRange && bHasNonZero);
+
+            // 차원이 큰 층(512 -> 512)의 최대 절댓값이 작은 층(4 -> 4)보다 더 작게 스케일링되는지 확인
+            const DLLinear SmallLayer(4, 4, 42);
+            const DLLinear LargeLayer(512, 512, 42);
+            float SmallMaxAbs = 0.0f;
+            for (float Value : SmallLayer.GetWeight().GetData())
+            {
+                const float AbsValue = std::fabs(Value);
+                if (AbsValue > SmallMaxAbs)
+                {
+                    SmallMaxAbs = AbsValue;
+                }
+            }
+            float LargeMaxAbs = 0.0f;
+            for (float Value : LargeLayer.GetWeight().GetData())
+            {
+                const float AbsValue = std::fabs(Value);
+                if (AbsValue > LargeMaxAbs)
+                {
+                    LargeMaxAbs = AbsValue;
+                }
+            }
+            Check("Xavier 스케일링: 큰 층(512->512)이 작은 층(4->4)보다 가중치 진폭이 작음", LargeMaxAbs < SmallMaxAbs);
+        });
+
+        // ------------------------------------------------------------------
+        // 3. SetWeight / SetBias 주입 & Shape 불일치 방어
+        // ------------------------------------------------------------------
+        std::cout << "\n[Linear Test 3] SetWeight / SetBias 주입 & Shape 불일치 방어\n";
+        RunSafely("Linear Test 3", []()
+        {
+            DLLinear Linear(3, 2, 42);
+            const DLTensor CustomW(3, 2, {
+                 0.5f, -1.0f,
+                 1.0f,  0.5f,
+                -0.5f,  2.0f
+            });
+            const DLTensor CustomB(1, 2, { 0.1f, 0.5f });
+
+            Linear.SetWeight(CustomW);
+            Linear.SetBias(CustomB);
+            Check(
+                "SetWeight / SetBias 정상 반영 확인",
+                TensorAlmostEqual(Linear.GetWeight(), CustomW) && TensorAlmostEqual(Linear.GetBias(), CustomB)
+            );
+
+            bool bThrewBadW = false;
+            try
+            {
+                Linear.SetWeight(DLTensor(2, 3, 1.0f)); // 전치 Shape 넣기
+            }
+            catch (const std::invalid_argument&)
+            {
+                bThrewBadW = true;
+            }
+            Check("SetWeight Shape 불일치(2, 3) 시 invalid_argument 예외", bThrewBadW);
+
+            bool bThrewBadBiasRows = false;
+            try
+            {
+                Linear.SetBias(DLTensor(2, 2, 0.0f)); // Bias 행이 1이 아님
+            }
+            catch (const std::invalid_argument&)
+            {
+                bThrewBadBiasRows = true;
+            }
+            Check("SetBias 행 != 1(2, 2) 시 invalid_argument 예외", bThrewBadBiasRows);
+
+            bool bThrewBadBiasCols = false;
+            try
+            {
+                Linear.SetBias(DLTensor(1, 3, 0.0f)); // Bias 열 != OutFeatures
+            }
+            catch (const std::invalid_argument&)
+            {
+                bThrewBadBiasCols = true;
+            }
+            Check("SetBias 열 != OutFeatures(1, 3) 시 invalid_argument 예외", bThrewBadBiasCols);
+        });
+
+        // ------------------------------------------------------------------
+        // 4. Forward 손계산 검증 (브로드캐스팅 + 원점 탈출 Bias 검증) & 예외 방어
+        // ------------------------------------------------------------------
+        std::cout << "\n[Linear Test 4] Forward 손계산 검증 & 예외 방어\n";
+        RunSafely("Linear Test 4", []()
+        {
+            DLLinear Linear(3, 2, 42);
+            Linear.SetWeight(DLTensor(3, 2, {
+                 0.5f, -1.0f,
+                 1.0f,  0.5f,
+                -0.5f,  2.0f
+            }));
+            Linear.SetBias(DLTensor(1, 2, { 0.1f, 0.5f }));
+
+            const DLTensor X(2, 3, {
+                1.0f, 2.0f,  3.0f,
+                4.0f, 0.0f, -1.0f
+            });
+            const DLTensor ExpectedY(2, 2, {
+                1.1f,  6.5f,
+                2.6f, -5.5f
+            });
+
+            const DLTensor Out = Linear.Forward(X);
+            Check("Forward 손계산: (2, 3) -> (2, 2) 값 일치", TensorAlmostEqual(Out, ExpectedY));
+
+            // 영벡터 입력 시 모든 행이 Bias와 동일해야 함 (원점 탈출 평행이동 확인!)
+            const DLTensor ZeroX(3, 3, 0.0f);
+            const DLTensor ZeroOut = Linear.Forward(ZeroX);
+            const DLTensor ExpectedZeroOut(3, 2, {
+                0.1f, 0.5f,
+                0.1f, 0.5f,
+                0.1f, 0.5f
+            });
+            Check("영벡터 입력(3, 3) -> 모든 행이 Bias [0.1, 0.5]로 브로드캐스팅", TensorAlmostEqual(ZeroOut, ExpectedZeroOut));
+
+            bool bThrewEmptyRows = false;
+            try
+            {
+                (void)Linear.Forward(DLTensor(0, 3));
+            }
+            catch (const std::invalid_argument&)
+            {
+                bThrewEmptyRows = true;
+            }
+            Check("Forward 빈 입력(Rows == 0) 시 invalid_argument 예외", bThrewEmptyRows);
+
+            bool bThrewWrongCols = false;
+            try
+            {
+                (void)Linear.Forward(DLTensor(2, 4, 1.0f));
+            }
+            catch (const std::invalid_argument&)
+            {
+                bThrewWrongCols = true;
+            }
+            Check("Forward 열 불일치(Cols != InFeatures) 시 invalid_argument 예외", bThrewWrongCols);
+        });
+
+        // ------------------------------------------------------------------
+        // 5. E2E 파이프라인 연동: Tokenizer -> DLEmbedding -> DLLinear
+        // ------------------------------------------------------------------
+        std::cout << "\n[Linear Test 5] 토크나이저 -> 임베딩 -> 선형층 E2E 연동\n";
+        RunSafely("Linear Test 5", []()
+        {
+            DLSimpleTokenizer Tokenizer;
+            Tokenizer.BuildVocab("i like game and i like cpp");
+
+            const std::vector<int> Ids = Tokenizer.Encode("i like cpp");
+            const DLEmbedding Emb(static_cast<size_t>(Tokenizer.GetVocabSize()), 4, 42);
+            const DLTensor Embedded = Emb.Forward(Ids); // Shape (3, 4)
+
+            DLLinear Linear(4, 6, 42);
+            Linear.SetBias(DLTensor(1, 6, { 0.1f, -0.2f, 0.3f, -0.4f, 0.5f, -0.6f }));
+
+            const DLTensor Projected = Linear.Forward(Embedded); // Shape (3, 6)
+            Check(
+                "E2E Shape: \"i like cpp\" -> Emb(3, 4) -> Linear(4->6) == (3, 6)",
+                Projected.GetRows() == 3 && Projected.GetCols() == 6
+            );
+
+            // 수동 검증: MatMul(Embedded, W)의 (0, 2) 원소 + Bias(0, 2) == Projected(0, 2)
+            const DLTensor RawMatMul = DLTensor::MatMul(Embedded, Linear.GetWeight());
+            Check(
+                "E2E 값 검증: Projected(0, 2) == (Embedded * W)(0, 2) + Bias(0, 2)",
+                AlmostEqual(Projected.At(0, 2), RawMatMul.At(0, 2) + Linear.GetBias().At(0, 2))
+                    && AlmostEqual(Projected.At(2, 5), RawMatMul.At(2, 5) + Linear.GetBias().At(0, 5))
+            );
+        });
+    }
 }
 
 int main()
@@ -662,6 +916,7 @@ int main()
     RunTokenizerTests();
     RunTensorTests();
     RunEmbeddingTests();
+    RunLinearTests();
 
     std::cout << "\n=== 전체 결과: PASS " << PassCount << " / FAIL " << FailCount << " ===\n";
     return FailCount == 0 ? 0 : 1;
